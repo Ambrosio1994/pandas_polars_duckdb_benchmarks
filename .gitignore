@@ -1,0 +1,46 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Ambientes virtuais
+.venv/
+venv/
+env/
+ENV/
+
+# Jupyter / Notebooks
+.ipynb_checkpoints/
+
+# Dados sintéticos, caches e bancos locais de benchmark
+bench_a_local/
+bench_b_local/
+data/
+*.parquet
+*.csv
+*.duckdb
+*.duckdb.wal
+*.db
+*.sqlite3
+
+# Segredos e variáveis de ambiente
+.env
+.env.*
+*.pem
+*.key
+credentials.json
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
