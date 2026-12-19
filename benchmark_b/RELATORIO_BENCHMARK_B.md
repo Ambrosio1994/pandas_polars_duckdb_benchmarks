@@ -16,6 +16,12 @@ O experimento separa explicitamente dois modelos arquiteturais:
 
 ## 2. Como configuramos
 
+### Como interpretar os resultados
+- **Fluxo end-to-end vs. kernels isolados:** os testes **B1–B7** medem o tempo **end-to-end do fluxo** sobre arquivos em disco (incluindo leitura, parsing, otimização, execução e materialização/conversão conforme o modo avaliado). Não representam uma comparação isolada de kernels em memória.
+- **Separação de materialização:** `DuckDB (direct_arrow)` e `DuckDB (to_pandas)` são reportados separadamente para isolar o custo de conversão para DataFrame Pandas; `Polars Lazy Plan` (somente planejamento) é excluído de rankings de execução.
+- **Métricas de CPU e RSS:** monitoradas por amostragem periódica (`~20 ms`). Em operações curtas, representam estimativas observadas no processo e podem não capturar picos transitórios exatos.
+- **Validação de equivalência:** agregações (**B4**) normalizam chaves e validam grupos/valores com tolerância float (`rtol=1e-5, atol=1e-4`); ordenações (**B6**) validam sequência por `id` + hash SHA-256; ETL, escrita e mutações (**B7–B9**) reabrem o arquivo/banco e validam contagem, schema, nulos e soma de controle (`valor_total`, `rtol=1e-5`). *(Ressalva: em B5 a validação verificou contagem exata de linhas contra referência Polars; para rigor máximo em futuras rodadas, recomenda-se expandir para validação completa de chaves e conteúdo.)*
+
 ### Ambiente registrado (`metadata.json` — `2026-12-19T00:11:44Z`)
 
 | Item | Configuração |
@@ -53,8 +59,8 @@ O experimento separa explicitamente dois modelos arquiteturais:
 | **B7 — Pipeline ETL E2E** | Parquet bruto → parse datas/floats → nulos → filtro válidos → LEFT JOIN → escrita Parquet | **Concluído (100%)** |
 | **B8 — Escrita e formatos** | Escrita e tamanho final em CSV, Parquet `snappy` e Parquet `zstd` | **Concluído (100%)** |
 | **B9 — `UPDATE` persistente** | SQL transacional em `.duckdb` (c/ `CHECKPOINT`) vs. ler + transformar + regravar Parquet | **Concluído (100%)** |
-| **B10 — Cache frio vs. quente** | `POSIX_FADV_DONTNEED` em subprocesso novo vs. `warm_cache` (médias separadas) | **Concluído (100%)** |
-| **B11 — RAM limitada e Spill** | `100k → 1M → 5M` linhas com `memory_limit=384MB` (DuckDB), streaming (Polars) e `RLIMIT_AS=3GB` (Pandas) | **Concluído (`1 OOM` esperado)** |
+| **B10 — Cache frio aproximado vs. quente** | `POSIX_FADV_DONTNEED` (aproximação em subprocesso novo) vs. `warm_cache` (médias separadas) | **Concluído (100%)** |
+| **B11 — Estratégias de controle de memória** | `100k → 1M → 5M` sob mecanismos distintos: `RLIMIT_AS=3GB` virtual (Pandas), `memory_limit=384MB` + spill (DuckDB) e `Lazy/Streaming` (Polars) | **Concluído (`1 OOM` sob RLIMIT_AS)** |
 
 ---
 
@@ -173,7 +179,9 @@ Fluxo: `dirty_1000000.parquet` → parse de datas (~2% inválidas) e preços (~1
 
 ---
 
-### 4.9. Teste B9 — `UPDATE` / `INSERT` / `DELETE` em banco persistente vs. regravação Parquet (`1M` linhas)
+### 4.9. Teste B9 — Banco DuckDB persistente (`UPDATE` / `INSERT` / `DELETE`) vs. regravação de Parquet (`1M` linhas)
+
+> **Nota arquitetural:** este teste compara **modelos arquiteturais diferentes** — mutação SQL transacional em tabela `.duckdb` persistente (incluindo `CHECKPOINT` em disco) versus leitura, transformação e reescrita completa de arquivo Parquet. Os resultados orientam escolhas de arquitetura de armazenamento e atualização, não devendo ser interpretados como comparação isolada de kernels equivalentes de `UPDATE`/`INSERT`/`DELETE`.
 
 | Operação | DuckDB SQL (`.duckdb` in-place*) | DuckDB `COPY` (regrava Parquet) | Polars (transforma + regrava Parquet) | Pandas (transforma + regrava Parquet) |
 |---|---:|---:|---:|---:|
@@ -189,40 +197,69 @@ Fluxo: `dirty_1000000.parquet` → parse de datas (~2% inválidas) e preços (~1
 
 ---
 
-### 4.10. Teste B10 — Cache frio (`POSIX_FADV_DONTNEED`) vs. cache quente (`1M` linhas)
+### 4.10. Teste B10 — Cache frio aproximado (`POSIX_FADV_DONTNEED`) vs. cache quente (`1M` linhas)
 
-| Formato | Pandas (Frio → Quente) | Polars (Frio → Quente) | DuckDB (Frio → Quente) |
+> **Nota sobre o cenário de cache frio:** o cenário frio é **aproximado**. Em container Linux sem privilégio `root`, `POSIX_FADV_DONTNEED` solicita ao sistema operacional o descarte das páginas do arquivo antes de abrir um novo subprocesso, mas **não garante limpeza total do page cache**. Diferenças pequenas (ou execuções quentes ligeiramente mais lentas em cargas *CPU-bound* como CSV/Pandas) refletem variabilidade do sistema e não indicam que cache quente piora o desempenho.
+
+| Formato | Pandas (Frio aprox. → Quente) | Polars (Frio aprox. → Quente) | DuckDB (Frio aprox. → Quente) |
 |---|---:|---:|---:|
 | **CSV (`83,8 MB`)** | `2,80 s → 2,76 s` | `654,7 ms → 870,6 ms` | `1,24 s → 1,25 s` |
 | **Parquet (`23,9 MB`)** | `1,56 s → 1,86 s` | **`117,8 ms → 71,0 ms`** (`1,66×`) | **`368,6 ms → 316,1 ms`** (`1,17×`) |
 
-- **Interpretação:** em Parquet sobre Polars e DuckDB (onde a leitura é muito rápida), o page cache traz ganho mensurável (`1,66×` e `1,17×`). Já no CSV e no Pandas, o gargalo é **CPU-bound** (parsing de texto / alocação de objetos Python), mascarando o ganho de I/O do cache do SO.
+- **Interpretação:** em Parquet sobre Polars e DuckDB (onde o tempo de leitura é curto), o page cache traz ganho visível (`1,66×` e `1,17×`). Já no CSV e no Pandas, o gargalo é dominado por CPU (parsing de texto / alocação de objetos Python), mascarando o ganho de I/O.
 
-![Teste B10 — Efeito de Cache: Frio (fadvise) vs. Quente](charts/08_cache_quente_vs_frio.png)
+![Teste B10 — Cache Frio Aproximado (fadvise) vs. Cache Quente](charts/08_cache_quente_vs_frio.png)
 
 ---
 
-### 4.11. Teste B11 — Escalabilidade, RAM limitada, Spill e Ponto de Ruptura (`100k → 1M → 5M` linhas)
+### 4.11. Teste B11 — Escalabilidade sob diferentes estratégias de controle de memória e execução (`100k → 1M → 5M` linhas)
 
-| Carga | Volume | Pandas (`RLIMIT 3 GB`) | Polars (`Lazy / Streaming`) | DuckDB (`memory_limit 384 MB`) |
+> **Atenção metodológica (mecanismos não equivalentes):** o B11 **não** aplica um teto idêntico de RAM física a todas as ferramentas. Ele observa o comportamento sob três estratégias distintas:
+> - **Pandas (`RLIMIT_AS = 3 GB`):** limite do sistema operacional sobre o **espaço de endereçamento virtual** (não equivale diretamente à RAM física/RSS; alocações virtuais do PyArrow podem falhar antes de esgotar a RAM física);
+> - **DuckDB (`memory_limit = 384 MB` + `temp_directory`):** limite **interno do gerenciador de memória do engine** com recurso a *spill-to-disk* (o RSS total do processo chegou a `732 MB` incluindo runtime/buffers, enquanto `626,2 MB` foram despejados em disco no sort de `5M`);
+> - **Polars (`Lazy / Streaming` / `sink_parquet`):** **estratégia de execução**, sem teto rígido equivalente imposto pelo SO (o RSS observado chegou a `1.776 MB` no sort de `5M`).
+
+| Carga | Volume | Pandas (`RLIMIT_AS 3 GB` virtual) | Polars (`Lazy / Streaming`) | DuckDB (`memory_limit 384 MB` + spill) |
 |---|---:|---|---|---|
-| **Agregação (filtro + GROUP BY)** | `100k` | `80,5 ms` (`162 MB`) | **`18,0 ms`** (`156 MB`) | `27,0 ms` (`153 MB`) |
-| **Agregação (filtro + GROUP BY)** | `1M` | `550,6 ms` (`285 MB`) | **`52,0 ms`** (`179 MB`) | `68,4 ms` (**`157 MB`**) |
-| **Agregação (filtro + GROUP BY)** | **`5M`** | `2,77 s` (`737 MB`) | **`218,3 ms`** (`234 MB`) | `248,4 ms` (**`159 MB`**) |
-| **Sort completo + escrita Parquet** | `100k` | `277,3 ms` (`195 MB`) | **`128,0 ms`** (`192 MB`) | `147,8 ms` (`198 MB`) |
-| **Sort completo + escrita Parquet** | `1M` | `2,73 s` (`469 MB`) | **`762,9 ms`** (`473 MB`) | `1,26 s` (`648 MB`) |
-| **Sort completo + escrita Parquet** | **`5M`** | **`OOM` (`ArrowMemoryError`)** | **`5,61 s`** (`1.776 MB` RSS) | `84,78 s` (**`732 MB` RSS + `626 MB` spill**) |
+| **Agregação (filtro + GROUP BY)** | `100k` | `80,5 ms` (`162 MB` RSS) | **`18,0 ms`** (`156 MB` RSS) | `27,0 ms` (`153 MB` RSS) |
+| **Agregação (filtro + GROUP BY)** | `1M` | `550,6 ms` (`285 MB` RSS) | **`52,0 ms`** (`179 MB` RSS) | `68,4 ms` (**`157 MB` RSS**) |
+| **Agregação (filtro + GROUP BY)** | **`5M`** | `2,77 s` (`737 MB` RSS) | **`218,3 ms`** (`234 MB` RSS) | `248,4 ms` (**`159 MB` RSS**) |
+| **Sort completo + escrita Parquet** | `100k` | `277,3 ms` (`195 MB` RSS) | **`128,0 ms`** (`192 MB` RSS) | `147,8 ms` (`198 MB` RSS) |
+| **Sort completo + escrita Parquet** | `1M` | `2,73 s` (`469 MB` RSS) | **`762,9 ms`** (`473 MB` RSS) | `1,26 s` (`648 MB` RSS) |
+| **Sort completo + escrita Parquet** | **`5M`** | **`OOM` sob `RLIMIT_AS=3GB`** (`ArrowMemoryError`) | **`5,61 s`** (`1.776 MB` RSS) | `84,78 s` (**`732 MB` RSS + `626 MB` spill**) |
 
-![Teste B11 — Escalabilidade, Spill para Disco e Ponto de Ruptura](charts/09_escalabilidade_spill_ruptura.png)
+![B11 — Escalabilidade sob Diferentes Estratégias de Controle de Memória](charts/09_escalabilidade_spill_ruptura.png)
 
 ---
 
-## 5. Conclusões por tipo de workload (Seção 20)
+## 5. Registro de Erros de OOM, Falhas e Divergências
 
-Novamente, **não existe um vencedor absoluto** — cada engine brilha em um tipo específico de carga em disco:
+Para total transparência na documentação formal da execução:
+- **Falha `OOM` registrada (`1` de `3.061` execuções):** em `B11_constrained_sort_spill` (`5.000.000` linhas, ordenação completa + escrita Parquet), o subprocesso do **Pandas** encerrou com `status = oom` e erro `pyarrow.lib.ArrowMemoryError: realloc of size 33554432 failed` sob o limite configurado **`RLIMIT_AS = 3 GB`** (espaço de endereçamento virtual). Esse resultado documenta o ponto de ruptura **sob essa configuração específica**, e não prova que o Pandas sempre falha em `5M` linhas sem esse limite virtual. **Polars** (`Lazy/Streaming`) e **DuckDB** (`memory_limit = 384 MB` com *spill* de `626,24 MB` em disco) concluíram o mesmo volume com sucesso.
+- **Demais execuções (`3.060` de `3.061`):** `status = success` e `correctness = True` em **100%** dos cenários de `B1` a `B11`, sem erros de execução nem timeouts.
+- **Divergências de consolidação:** verificadas entre os arquivos brutos (`results_b1_b4.csv`, `results_b5_b8.csv`, `results_b9_b11.csv`), `results_benchmark_b.csv` (`3.061` linhas) e `summary_benchmark_b.csv` (`614` grupos agregados apenas sobre `status == 'success'`): **nenhuma divergência numérica encontrada**; a linha de `OOM` é preservada nos dados brutos (`results_benchmark_b.csv`) e explicitada nos gráficos e tabelas do B11.
 
-1. **Formato de arquivo (lição transversal):** trocar **CSV por Parquet** foi a maior alavanca isolada de desempenho e espaço (`3,5×` menor em Snappy, `4,6×` em Zstd; até **`100×` mais rápido** em agregações DuckDB e **`22,4×`** em leitura seletiva no Pandas).
-2. **Consultas analíticas agregadas sobre Parquet (`B4`), JOIN 1:1 pesado (`B5`) e banco local mutável (`B9`):** o **DuckDB** venceu todas as 5 agregações em Parquet (`7,8 ms` em contagem por categoria; `164,8 ms` em mês × categoria contra `6,39 s` do Pandas), venceu o `INNER JOIN 1:1` (`485 ms`), liderou todas as mutações transacionais em `.duckdb` persistente (`123–429 ms` com `CHECKPOINT` + consultas subsequentes em `33,5 ms`) e demonstrou **memória constante em streaming (`159 MB` para agregar `5M` de linhas)** + ***spill-to-disk* real (`626 MB`)** sem estourar memória no sort de `5M`.
-3. **Leitura rápida, filtros, pipelines ETL (`B1`, `B2`, `B3`, `B6`, `B7`, `B8`) e consultas sobre CSV:** o **Polars** entregou a melhor combinação de velocidade e baixo uso de RAM em leitura Parquet (`111 ms`), projeção (`25,8 ms`), filtros (`43–67 ms`), sort em disco (`403 ms`), ETL end-to-end (`608 ms` para `1M` linhas), escrita em todos os formatos (`446 ms` Snappy, `867 ms` Zstd, `919 ms` CSV) e sort de `5M` linhas (`5,61 s`).
-4. **Cuidado com fronteiras entre ferramentas (`to_pandas`):** converter resultados grandes do DuckDB para Pandas (`to_pandas`) penalizou fortemente tempo e RAM (`294 ms → 1,91 s` no B1; `420 ms → 1,11 s` no B5). Quando a saída é agregada/pequena (`B4_groupby_3keys`, `75,9 → 76,5 ms`), o custo de conversão é desprezível.
-5. **Pandas e limites de memória:** embora o Pandas ganhe muito com leitura seletiva em Parquet (`22,4×` no B2), mostrou-se `4× a 38×` mais lento em ETL, escrita CSV (`9,55 s`) e agregações com datas, além de atingir **`OOM`** no sort de `5M` linhas sob teto de `3 GB` onde DuckDB (via *spill*) e Polars completaram normalmente.
+---
+
+## 6. Limitações metodológicas
+
+- Os resultados representam os workloads, formatos, volumes (`500` a `5.000.000` linhas) e o ambiente documentado (**2 vCPUs**, disco `/content` medido em `98 MB/s` escrita / `1.456 MB/s` leitura). Não devem ser interpretados como um ranking universal das bibliotecas.
+- Comparações end-to-end (**B1–B7**) podem incluir custos diferentes de leitura, parsing, conversão e materialização conforme o modo avaliado (`Polars Lazy Plan` mede apenas planejamento e não execução completa).
+- **RSS e CPU (`polling ~20 ms`):** RSS é uma métrica do processo (inclui runtime e bibliotecas carregadas) e, em operações curtas, o monitoramento periódico pode não capturar picos transitórios exatos.
+- **Cache frio aproximado (`B10`):** `POSIX_FADV_DONTNEED` solicita descarte de páginas, mas não garante limpeza completa do cache do SO.
+- **Mecanismos de memória não equivalentes (`B11`):** `RLIMIT_AS` (espaço virtual), `memory_limit` interno do DuckDB e execução `Lazy/Streaming` do Polars são estratégias distintas e não representam um teto idêntico de RAM física.
+- **Arquiteturas distintas (`B9`):** mutação SQL em banco `.duckdb` persistente e regravação completa de Parquet comparam modelos arquiteturais diferentes, não operações internas equivalentes.
+
+---
+
+## 7. Conclusão por tipo de workload (Seção 20)
+
+O Benchmark B mostra que o desempenho em disco depende diretamente do formato de armazenamento, da estratégia de execução, do custo de materialização e das restrições de memória:
+
+1. **Formato de arquivo (principal alavanca transversal):** substituir **CSV por Parquet** reduziu espaço em `3,5×–4,6×` (Snappy/Zstd) e acelerou leitura seletiva e agregações em até `22,4×` (Pandas B2) e `100×` (DuckDB B4).
+2. **Consultas analíticas agregadas sobre Parquet (`B4`), JOIN 1:1 (`B5`), banco local mutável (`B9`) e controle explícito de memória com spill (`B11`):** **DuckDB** apresentou ótimo desempenho em agregações SQL diretas sobre Parquet (`5/5` no B4, com contagem em `7,8 ms`), no `INNER JOIN 1:1` (`485 ms`), em atualizações transacionais no `.duckdb` (`124–429 ms` com `CHECKPOINT` + consulta pós-UPDATE em `33,5 ms`) e manteve RSS observado estável (`153–159 MB`) agregando até `5M` linhas, além de concluir o sort de `5M` via *spill-to-disk* (`626 MB`) sob `memory_limit = 384 MB`.
+3. **Leitura rápida, filtros diretos, consultas em CSV, pipelines ETL (`B1–B3`, `B6–B8`) e sort de `5M`:** **Polars** apresentou resultados fortes em leitura completa/seletiva (`111 ms` / `25,8 ms`), filtros sobre Parquet (`43–67 ms`), todas as 5 agregações em CSV, sort em disco (`403 ms`), pipeline ETL end-to-end (`608 ms` em `1M` linhas), escrita em todos os formatos (`446 ms` Snappy, `867 ms` Zstd, `919 ms` CSV) e sort de `5M` linhas (`5,61 s`, `1.776 MB` RSS).
+4. **Custo de fronteira (`to_pandas`):** exportar `1M` de linhas do DuckDB para DataFrame Pandas aumentou expressivamente tempo e RSS (`294 ms → 1,91 s` no B1; `420 ms → 1,11 s` no B5), enquanto em saídas agregadas pequenas (`B4_groupby_3keys`, `75,9 → 76,5 ms`) o impacto foi desprezível.
+5. **Pandas:** permaneceu como baseline útil e ganhou `22,4×` com leitura seletiva em Parquet (`B2`), mas teve custos maiores em ETL, escrita CSV (`9,55 s`) e agregações com datas, além de atingir `OOM` no sort de `5M` sob `RLIMIT_AS = 3 GB`.
+
+A conclusão prática é escolher a estratégia conforme o workload, o formato dos dados, o tamanho do resultado materializado e a necessidade de persistência mutável ou controle explícito de memória.

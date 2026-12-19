@@ -17,6 +17,12 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 
 ## 2. Como configuramos
 
+### Como interpretar os resultados
+- **Escopo por workload:** os tempos e recursos medidos refletem exatamente o fluxo, volume e formato testados neste ambiente — não devem ser lidos como um ranking universal das bibliotecas.
+- **Planejamento vs. execução:** `Polars Lazy Plan` mede apenas a construção do plano lógico (sem leitura ou materialização) e é mantido fora de rankings e gráficos de speedup; para execução real usamos `Polars (Lazy Collect)`.
+- **Métricas de CPU e RSS:** coletadas por amostragem periódica (`~20 ms` via `psutil`). Representam **estimativas observadas no processo** (e em operações muito curtas, abaixo de `20 ms`, podem não capturar picos transitórios exatos). Em **A2–A7** (sessão compartilhada), o RSS inclui bibliotecas e estruturas carregadas previamente; para pegada isolada de processo, consulte **A1** e **A8** (subprocessos independentes).
+- **Validação de equivalência:** agregações (**A3**) comparam grupos e valores normalizados por chaves com tolerância numérica (`rtol=1e-5, atol=1e-4`); ordenações (**A5**) validam sequência completa via desempate `id` + hash SHA-256; transformações (**A6**) verificam linhas, colunas e contagens de nulos. *(Ressalva: nos validadores atuais de JOIN em A4 e mutações em A7 a checagem principal foi de contagem de linhas contra referência Polars; para rigor máximo em futuras rodadas, recomenda-se expandir para validação completa de chaves e valores.)*
+
 ### Ambiente registrado (`metadata.json` — `2026-12-18T22:51:30Z`)
 
 | Item | Configuração |
@@ -86,8 +92,9 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 | **CSV (83,8 MB)** | `1,62 s` (404 MB) | **`644,6 ms`** (360 MB) | `758,1 ms` (359 MB) | `0,22 ms` (134 MB) | `1,44 s` (371 MB) | `3,40 s` (741 MB) |
 | **Parquet (23,9 MB)** | `447,2 ms` (362 MB) | `105,5 ms` (278 MB) | **`104,2 ms`** (258 MB) | `0,43 ms` (133 MB) | `632,7 ms` (282 MB) | `853,8 ms` (600 MB) |
 
-*\*`lazy_plan` apenas cria o plano de leitura sem materializar os dados.*
-- **Destaque:** ler **Parquet** foi **6,1× mais rápido** que CSV no Polars e **3,6×** no Pandas. No DuckDB, converter o resultado para DataFrame Pandas (`to_pandas`) multiplicou o tempo e praticamente dobrou o RSS (`371 → 741 MB` em CSV).
+> **Nota sobre Polars Lazy Plan:** este modo mede apenas o custo de construção do plano de consulta (`0,22–0,43 ms`). Ele não inclui a execução completa nem a materialização do resultado e, portanto, **não entra** nos rankings nem nos cálculos de speedup. Para comparar execução real, usamos `Polars (lazy collect)` junto a Pandas, Polars Eager e DuckDB.
+
+- **Destaque:** ler **Parquet** foi **6,1× mais rápido** que CSV no Polars e **3,6×** no Pandas. No DuckDB, converter o resultado para DataFrame Pandas (`to_pandas`) aumentou significativamente o tempo e o RSS observado no processo (`371 → 741 MB` em CSV).
 
 ![Escalabilidade: Tempo Mediano por Volume de Linhas](charts/01_tempo_vs_linhas.png)
 
@@ -161,6 +168,8 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 
 ### 4.8. Teste A7 — Alterações e mutações lógicas (`1.000.000` linhas)
 
+> **Nota semântica (estratégias internas distintas):** este teste compara **transformações logicamente equivalentes**, não o mesmo modelo físico de mutação. Pandas modifica cópias *in-place* em alguns cenários; Polars produz novos DataFrames imutáveis (compartilhando buffers colunares inalterados); DuckDB executa consultas relacionais em memória retornando uma tabela Arrow. Os tempos refletem o custo de cada estratégia, incluindo alocação e construção do resultado quando aplicável.
+
 | Cenário | Pandas | Polars (`immutable_new`) | DuckDB (`in_memory_rel`) | Destaque |
 |---|---:|---:|---:|---|
 | Nova coluna derivada | `5,9 ms` *(in-place)* | **`2,0 ms`** | `234,8 ms` | Polars `3,0×` mesmo sem mutação in-place |
@@ -188,12 +197,23 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 
 ---
 
-## 5. Síntese e conclusões por operação e volume
+## 5. Limitações metodológicas
 
-Seguindo a Seção 16 da especificação, **não há um vencedor universal** — a escolha depende da operação, do modelo de dados e do custo de materialização:
+- Os resultados representam os workloads, formatos, volumes (`500` a `1.000.000` linhas) e o ambiente documentado (**2 vCPUs**, `Intel Xeon @ 2.20GHz`, `12,67 GB` RAM). Não devem ser interpretados como um ranking universal das bibliotecas.
+- O modo `Polars Lazy Plan` mede planejamento e não execução completa; por isso foi separado das comparações de execução e excluído dos cálculos de speedup.
+- **Limitação da métrica de memória em A2–A7:** o RSS é medido no nível do processo e pode incluir memória das bibliotecas e estruturas de dados previamente carregadas. Portanto, representa o pico observado do processo, não uma atribuição isolada e exata da memória incremental de cada operação. Mesmo nos subprocessos isolados (**A1** e **A8**), o RSS inclui o runtime Python e as bibliotecas carregadas.
+- **Amostragem periódica de CPU e RSS (`~20 ms`):** em operações muito curtas (ex.: projeção de colunas ou colunas derivadas em `< 10 ms`), o monitor pode não capturar todas as variações nem o pico transitório exato. Os valores devem ser lidos como estimativas observadas durante a execução.
+- Os testes de alteração (**A7**) comparam workloads lógicos equivalentes implementados sob modelos distintos (*in-place* vs. imutável vs. consulta relacional em memória), e as consultas no DuckDB incluem o custo de materialização via `.fetch_arrow_table()`.
 
-1. **Volumes pequenos (`500` linhas):** todas executam na casa de sub-milissegundos a poucos milissegundos (`0,5–8 ms` em memória). O Polars tem o menor overhead de despacho (`0,48–0,79 ms`), enquanto o Pandas é competitivo em operações simples e o DuckDB tem um overhead fixo de ~`1,8–3,3 ms` por consulta SQL.
-2. **Operações orientadas a DataFrame (A1, A2, A5, A6, A7 em `1M` linhas):** o **Polars** entregou o melhor equilíbrio geral (1º lugar em 28 das 32 operações de A1–A7: `16` vezes em Lazy, `12` em Eager), explorando armazenamento colunar Arrow com compartilhamento *zero-copy* de colunas inalteradas e fusão de expressões no modo **Lazy** (ganho de `+90%` no pipeline de 6 etapas e `+137%` em filtro + projeção).
-3. **Consultas analíticas agregadas e JOIN 1:1 pesado (A3 e A4):** o **DuckDB** venceu em `GROUP BY` de 3 chaves (`77,4 ms`), contagem por categoria (`23,9 ms`), soma mês × região (`273 ms` — quase `20×` sobre Pandas) e `INNER JOIN` 1:1 grande × grande (`397 ms`), além de apresentar o **menor consumo de RSS isolado em `GROUP BY` (`285 MB`)** e `JOIN` (`396 MB`) no teste A8. Em contrapartida, quando uma consulta retorna todas as 11 colunas de `1M` de linhas via `.fetch_arrow_table()` (como em A2 filtro 90% e A7), o custo de materialização penaliza o DuckDB frente ao Polars.
-4. **Pandas:** mostrou-se previsível e competitivo em `JOIN` `1:N` interno (`298 ms`) e `1:1` (`430 ms`), mas sofreu por ser majoritariamente single-thread em operações intensivas de string/data (`5,40 s` em `A3_sum_month_region`) e ordenação (`1,16–1,53 s`).
-5. **Limitações deste experimento:** os números refletem um runtime de **2 vCPUs** (`Intel Xeon 2.20 GHz`) até **`1.000.000` linhas**. Em máquinas com 8–16 núcleos e volumes de `5M–10M` linhas (próxima etapa opcional), os ganhos multi-thread de Polars e DuckDB tendem a se ampliar ainda mais.
+---
+
+## 6. Conclusão por operação e volume
+
+O benchmark mostra que o desempenho em memória depende diretamente da operação, do volume, da estratégia de execução e do custo de materialização do resultado:
+
+1. **Volumes pequenos (`500` linhas):** todas as ferramentas executam na faixa de sub-milissegundos a poucos milissegundos (`0,5–8 ms`). Polars teve o menor overhead de despacho (`0,48–0,79 ms`), Pandas manteve-se competitivo em operações simples e DuckDB apresentou overhead fixo de ~`1,8–3,3 ms` por consulta SQL.
+2. **Fluxos orientados a DataFrame (`A1`, `A2`, `A5`, `A6`, `A7` em `1M` linhas):** **Polars** apresentou resultados fortes em grande parte desses workloads, beneficiado por armazenamento colunar Arrow e otimização de planos no modo **Lazy Collect** (`+90%` no pipeline de 6 etapas e `+137%` em filtro + projeção frente ao Eager).
+3. **Agregações SQL (`A3`) e JOIN 1:1 pesado (`A4`):** **DuckDB** destacou-se em `GROUP BY` de 3 chaves (`77,4 ms`), contagem por categoria (`23,9 ms`), soma mês × região (`273 ms`) e `INNER JOIN` 1:1 grande × grande (`397 ms`), além de registrar o menor pico de RSS observado no processo em `GROUP BY` (`285 MB`) e `JOIN` (`396 MB`) no subprocesso isolado **A8**. Em operações que retornam todas as 11 colunas de `1M` linhas via `.fetch_arrow_table()`, o custo de materialização penaliza o tempo total.
+4. **Pandas:** funcionou como baseline útil e competitivo em `INNER JOIN` `1:N` (`298 ms`) e `1:1` (`430 ms`), mas apresentou custos maiores em operações intensivas de string/data (`5,40 s` em mês × região) e ordenação (`1,16–1,53 s`) por operar majoritariamente em single-thread.
+
+A conclusão prática não é declarar uma biblioteca vencedora universal, mas escolher a abordagem mais adequada ao perfil da operação, ao tamanho da saída materializada e às restrições de memória e paralelismo do ambiente.

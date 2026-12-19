@@ -111,16 +111,17 @@ Executado no Google Colab (`Intel Xeon @ 2.20GHz`, **2 vCPUs**, **12,67 GB RAM**
 | **B8 · Escrita CSV / Snappy / Zstd** | `9,55 s / 1,59 s / 1,85 s` | **`919 / 446 / 867 ms`** | `1,46 s / 864 ms / 1,10 s` | Zstd reduz `4,6×` vs. CSV (`18,1 MB` vs. `83,8 MB`) |
 | **B9 · `DELETE` / `UPDATE 50%` persistente** | `1,82 s / 1,46 s` *(rewr.)* | `386 / 450 ms` *(rewr.)* | **`124 / 329 ms`** *(`.duckdb`)* | DuckDB persistente + consulta pós-UPDATE em `33,5 ms` |
 | **B11 · Agregação em `5M` linhas** | `2,77 s` (`737 MB`) | **`218,3 ms`** (`234 MB`) | `248,4 ms` (**`159 MB`**) | DuckDB mantém RSS constante (`153→157→159 MB`) |
-| **B11 · Sort + Escrita em `5M` linhas** | **`OOM`** *(teto 3 GB)* | **`5,61 s`** (`1.776 MB`) | `84,78 s` (**`732 MB` + `626 MB` spill**) | DuckDB sobrevive via *spill-to-disk*; Pandas estoura RAM |
+| **B11 · Sort + Escrita em `5M` linhas** | **`OOM`** *(`RLIMIT_AS=3GB` virtual)* | **`5,61 s`** (`1.776 MB` RSS) | `84,78 s` (**`732 MB` RSS + `626 MB` spill**) | Estratégias de memória distintas (não é teto equivalente de RAM) |
 
 ![Teste B2 — Projection Pushdown: 11 Colunas vs. 3 Colunas](benchmark_b/charts/02_leitura_seletiva_csv_vs_parquet.png)
 
-![Teste B11 — Escalabilidade, Spill para Disco e Ponto de Ruptura](benchmark_b/charts/09_escalabilidade_spill_ruptura.png)
+![B11 — Escalabilidade sob Diferentes Estratégias de Controle de Memória](benchmark_b/charts/09_escalabilidade_spill_ruptura.png)
 
 ### Síntese (sem vencedor absoluto)
-- **Parquet é decisivo:** reduz espaço em `3,5×–4,6×` e acelera consultas seletivas e agregações em até `22×–100×` frente ao CSV.
-- **DuckDB** domina agregações SQL diretamente sobre Parquet (`5/5` no B4), JOIN 1:1 pesado (`B5`), mutações persistentes em `.duckdb` (`B9`) e operação sob RAM severamente limitada (`159 MB` constantes em `5M` linhas e *spill-to-disk* de `626 MB` no B11).
-- **Polars** lidera leitura completa/seletiva (`B1–B2`), filtros (`B3`), consultas sobre CSV (`5/5` no B4 CSV), ordenação em disco (`B6`), pipeline ETL E2E (`B7`) e escrita em todos os formatos (`B8`).
-- **Evite `to_pandas` em resultados grandes:** converter `1M` de linhas do DuckDB para Pandas multiplicou o tempo em até `6,5×` (B1) e `2,6×` (B5).
+- **Parquet é decisivo:** reduz espaço em `3,5×–4,6×` e acelera consultas seletivas e agregações em até `22,4×–100×` frente ao CSV.
+- **DuckDB** destacou-se em agregações SQL diretas sobre Parquet (`5/5` no B4), `INNER JOIN 1:1` (`B5`), mutações transacionais em banco `.duckdb` persistente (`B9`, arquitetura distinta de regravação de arquivo) e controle explícito de memória com *spill-to-disk* (`626 MB` no sort de `5M` sob `memory_limit = 384 MB`).
+- **Polars** apresentou resultados fortes em leitura completa/seletiva (`B1–B2`), filtros diretos (`B3`), consultas sobre CSV (`5/5` no B4 CSV), sort em disco (`B6`), pipeline ETL end-to-end (`B7`) e escrita em todos os formatos (`B8`).
+- **Evite `to_pandas` em resultados grandes:** converter `1M` de linhas do DuckDB para Pandas aumentou o tempo em até `6,5×` (B1) e `2,6×` (B5).
+- **Notas metodológicas e OOM:** os mecanismos de memória no B11 não são equivalentes (`RLIMIT_AS` virtual no Pandas vs. `memory_limit` interno no DuckDB vs. `Lazy/Streaming` no Polars), o cenário de cache frio no B10 é aproximado (`POSIX_FADV_DONTNEED`), RSS/CPU são estimativas amostradas a cada `~20 ms`, e a falha `OOM` do Pandas em `5M` linhas está documentada em detalhes no relatório formal.
 
-Para todas as tabelas detalhadas de B1–B11 e os 9 gráficos em alta resolução, consulte [benchmark_b/RELATORIO_BENCHMARK_B.md](benchmark_b/RELATORIO_BENCHMARK_B.md).
+Para todas as tabelas detalhadas de B1–B11, limitações metodológicas, registro de OOM/falhas e os 9 gráficos em alta resolução, consulte [benchmark_b/RELATORIO_BENCHMARK_B.md](benchmark_b/RELATORIO_BENCHMARK_B.md).
