@@ -60,6 +60,14 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 
 ## 4. Resultados por teste
 
+### Visão geral visual (`1.000.000` linhas — 32 operações A1–A7)
+
+![Visão Executiva — Tempo Mediano por Operação](charts/07_heatmap_visao_geral.png)
+
+![Speedup vs. Pandas por Operação](charts/04_speedup_por_operacao.png)
+
+---
+
 ### 4.1. Etapa 00 — Datasets gerados e validados
 
 | Volume (linhas) | CSV (MB) | Parquet Snappy (MB) | Compressão | Nulos (`campo_nulo`) | Tempo de geração |
@@ -80,6 +88,8 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 
 *\*`lazy_plan` apenas cria o plano de leitura sem materializar os dados.*
 - **Destaque:** ler **Parquet** foi **6,1× mais rápido** que CSV no Polars e **3,6×** no Pandas. No DuckDB, converter o resultado para DataFrame Pandas (`to_pandas`) multiplicou o tempo e praticamente dobrou o RSS (`371 → 741 MB` em CSV).
+
+![Escalabilidade: Tempo Mediano por Volume de Linhas](charts/01_tempo_vs_linhas.png)
 
 ---
 
@@ -145,6 +155,8 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 | Categoria condicional (`CASE` 3 faixas) | `155,7 ms` | **`16,4 ms`** | `18,7 ms` | `423,8 ms` | Polars `9,5×` Pandas |
 | **Pipeline completo (6 etapas encadeadas)** | `1,28 s` | `444,1 ms` | **`233,6 ms`** | `980,5 ms` | **Lazy `1,9×` Eager / `5,5×` Pandas** |
 
+![Polars: Ganho do Modo Lazy vs. Eager](charts/05_eager_vs_lazy.png)
+
 ---
 
 ### 4.8. Teste A7 — Alterações e mutações lógicas (`1.000.000` linhas)
@@ -167,6 +179,12 @@ O experimento mede, de forma reproduzível e separando carregamento (**A1**) das
 | **GROUP BY 3 chaves** | `382,9 ms` | `117,2 → 122,2 ms` | `0,96×` | **`98,2 → 73,9 ms`** | **`1,33×`** | `442 / 502 / 285 MB` |
 | **JOIN 1:N** | `336,8 ms` | **`263,3 → 176,8 ms`** | **`1,49×`** | `283,7 → 310,3 ms` | `0,91×` | `558 / 471 / 396 MB` |
 | **Sort numérico** | `1,34 s` | **`415,7 → 316,0 ms`** | **`1,32×`** | `850,5 → 724,4 ms` | `1,17×` | `468 / 484 / 891 MB` |
+
+![Teste A8 — Impacto de Threads](charts/06_threads_single_vs_default.png)
+
+![Consumo de Memória (RSS Máximo em Subprocessos Isolados)](charts/02_rss_vs_linhas.png)
+
+![Uso Médio de CPU por Volume de Linhas](charts/03_cpu_vs_linhas.png)
 
 ---
 
