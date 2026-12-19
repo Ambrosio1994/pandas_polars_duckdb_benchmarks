@@ -16,7 +16,6 @@ pandas_polars_duckdb_benchmarks/
 ├── Benchmark_B_Processamento_em_Disco.md     # Especificação completa do Benchmark B
 ├── README.md                                 # Visão geral e instruções de execução
 ├── .gitignore
-├── teste_colab.ipynb                         # Verificação rápida de conexão/ambiente no Colab
 ├── benchmark_a/                              # Benchmark A — Processamento em Memória (concluído)
 │   ├── 00_setup_e_dados.ipynb                # Setup, metadados, bench_utils.py e geração sintética
 │   ├── 01_bench_a1_a4.ipynb                  # A1 (Load), A2 (Filtros), A3 (GROUP BY), A4 (JOINs)
